@@ -101,11 +101,15 @@ def main():
         
         faces = face_cascade.detectMultiScale(gray, 1.1, 5, minSize=(100, 100))
 
+        if len(faces) == 0:
+            cv2.putText(frame, "No Face Detected", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+
         for (x, y, w, h) in faces:
-            cv2.rectangle(frame, (x, y), (x+w, y+h), (255, 0, 0), 2)
+            # Draw Face Box
+            cv2.rectangle(frame, (x, y), (x+w, y+h), (255, 255, 0), 2)
             
             # --- Mechanism 1: Geometric Eye Detection ---
-            face_roi_gray = gray[y:y+h//2, x:x+w] # Top half
+            face_roi_gray = gray[y:y+h//2, x:x+w]
             eyes = eye_cascade.detectMultiScale(face_roi_gray, 1.1, 4, minSize=(30, 30))
             
             if len(eyes) == 0:
@@ -114,60 +118,86 @@ def main():
                 closed_frames = 0
             
             for (ex, ey, ew, eh) in eyes:
-                cv2.rectangle(frame, (x+ex, y+ey), (x+ex+ew, y+ey+eh), (0, 255, 0), 1)
+                # Draw Eye Boxes (green)
+                camera_x = x + ex
+                camera_y = y + ey
+                cv2.rectangle(frame, (camera_x, camera_y), (camera_x+ew, camera_y+eh), (0, 255, 0), 1)
 
             # --- Mechanism 2: SVM Analysis ---
             svm_status = "Unknown"
             is_svm_drowsy = False
+            svm_drowsy_prob = 0.0
             
             if MODELS_LOADED:
                 try:
-                    # Preprocess for SVM (Resize -> Extract)
                     face_img = frame[y:y+h, x:x+w]
                     face_resized = cv2.resize(face_img, (IMG_SIZE[1], IMG_SIZE[0]))
                     face_gray_svm = cv2.cvtColor(face_resized, cv2.COLOR_BGR2GRAY)
                     
                     features = extract_feature_vector(face_gray_svm)
                     prob = svm_model.predict_proba([features])[0]
-                    drowsy_prob = prob[1]
+                    svm_drowsy_prob = prob[1] # Probability of being Drowsy
                     
-                    if drowsy_prob > SVM_DROWSY_THRESHOLD:
+                    if svm_drowsy_prob > SVM_DROWSY_THRESHOLD:
                         is_svm_drowsy = True
-                        svm_status = f"DROWSY ({drowsy_prob:.2f})"
+                        svm_status = "DROWSY"
+                        status_color = (0, 0, 255) # Red
                     else:
-                        svm_status = f"Active ({drowsy_prob:.2f})"
+                        svm_status = "ACTIVE"
+                        status_color = (0, 255, 0) # Green
                         
                 except Exception as e:
                     print(f"SVM Error: {e}")
 
-            # --- Consolidated Alert Logic ---
-            final_status = "Eyes are opening"
-            alert_color = (0, 255, 0)
-            should_alert = True      # Enabled for 'Active' state
+            # --- Logic & Visuals ---
+            final_status = svm_status if MODELS_LOADED else "Monitoring"
             alert_msg = "You are active."
-            is_serious_alert = False # Flag to control beeping
-            
-            # Case A: Eyes Closed for too long (Geometric)
+            is_serious_alert = False
+            should_alert = False
+
+            # Check Triggers
             if closed_frames > EYE_CLOSED_FRAMES_THRESH:
                 final_status = "EYES CLOSED!"
-                alert_color = (0, 0, 255)
+                status_color = (0, 0, 255)
                 should_alert = True
-                alert_msg = "Alert! Eyes are closed."
+                alert_msg = "Driver Alert: Eyes closed Please stay attentive."
                 is_serious_alert = True
-            
-            # Case B: SVM says Drowsy (Features)
             elif is_svm_drowsy:
-                final_status = f"SVM: {svm_status}"
-                alert_color = (0, 0, 255)
+                # SVM Drowsy
                 should_alert = True
-                alert_msg = "Alert! You are drowsy."
+                alert_msg = "Driver Alert: You are drowsy."
                 is_serious_alert = True
+            else:
+                # Active
+                should_alert = True
+                alert_msg = "Driver Alert: You are fully attentive and driving safely."
+                is_serious_alert = False
 
-            # Debug Overlay
-            cv2.putText(frame, final_status, (x, y-10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, alert_color, 2)
-            cv2.putText(frame, f"Closed Frames: {closed_frames}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            # --- UI: Info Panel ---
+            # Create a semi-transparent overlay for stats
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (x, y-60), (x+200, y), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
+            
+            # Status Text
+            cv2.putText(frame, f"STATUS: {final_status}", (x+5, y-40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+            cv2.putText(frame, f"Closed Frames: {closed_frames}", (x+5, y-20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+
+            # --- UI: Probability Bar ---
             if MODELS_LOADED:
-                cv2.putText(frame, f"SVM: {svm_status}", (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
+                # Bar Background
+                bar_x, bar_y, bar_w, bar_h = 10, 50, 200, 20
+                cv2.rectangle(frame, (bar_x, bar_y), (bar_x+bar_w, bar_y+bar_h), (50, 50, 50), -1)
+                
+                # Filled Portion based on Probability
+                fill_w = int(svm_drowsy_prob * bar_w)
+                # Color gradients for bar: Green -> Yellow -> Red
+                if svm_drowsy_prob < 0.5: bar_color = (0, 255, 0)
+                elif svm_drowsy_prob < 0.8: bar_color = (0, 255, 255)
+                else: bar_color = (0, 0, 255)
+                
+                cv2.rectangle(frame, (bar_x, bar_y), (bar_x+fill_w, bar_y+bar_h), bar_color, -1)
+                cv2.putText(frame, f"Drowsiness Lvl: {int(svm_drowsy_prob*100)}%", (bar_x, bar_y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
             # Trigger Audio
             current_time = time.time()
@@ -178,9 +208,9 @@ def main():
                     t.daemon = True
                     t.start()
 
-            # Warmup Text
+            # Warmup Timer
             if current_time - start_time < WARMUP_DURATION:
-                cv2.putText(frame, f"WARMUP: {int(WARMUP_DURATION - (current_time - start_time))}", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+                 cv2.putText(frame, f"WARMUP: {int(WARMUP_DURATION - (current_time - start_time))}", (10, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
         cv2.imshow('Hybrid Drowsiness Detection', frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
